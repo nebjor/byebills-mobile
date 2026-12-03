@@ -12,6 +12,7 @@ import { track } from "@/lib/analytics";
 import { formatDate, groupForDate, parseISODate, toISODate } from "@/lib/date";
 import { scheduleDailyScanReminder } from "@/lib/notifications";
 import { persistReceipt } from "@/lib/receipt";
+import { canRetryScan, scanMessage } from "@/lib/scanError";
 import { type Palette, radii, useTheme, useThemedStyles } from "@/theme";
 
 const ASKED_KEY = "byebills:askedDailyScan";
@@ -188,12 +189,22 @@ export default function Review() {
           <Text style={{ fontSize: 18 }}>{error ? "⚠️" : scanned ? "✨" : "✏️"}</Text>
           <Text variant="small" color={colors.ink} style={{ flex: 1 }}>
             {error
-              ? "Couldn't read the receipt automatically — add the details below."
+              ? scanMessage(error)
               : scanned
                 ? "Details read from your receipt — check and edit before saving."
                 : "Enter the details below and save."}
           </Text>
         </View>
+
+        {uri && error && canRetryScan(error) ? (
+          <Button
+            label="Try again"
+            variant="secondary"
+            size="sm"
+            fullWidth
+            onPress={() => router.replace({ pathname: "/capture/processing", params: { uri } })}
+          />
+        ) : null}
 
         {uri ? (
           <Pressable onPress={() => setPhotoOpen(true)}>

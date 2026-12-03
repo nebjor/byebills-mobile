@@ -6,7 +6,8 @@ import { Animated, Easing, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { Text } from "@/components";
-import { extractReceipt, QuotaError } from "@/lib/extract";
+import { extractReceipt } from "@/lib/extract";
+import { scanFailureRoute } from "@/lib/scanError";
 
 const BG = "#07090F";
 const GREEN = "#2FD27E";
@@ -58,12 +59,8 @@ export default function Processing() {
       } catch (err) {
         if (cancelled) return;
         // Backend 402 (daily cap hit or trial ended) -> paywall with the reason.
-        if (err instanceof QuotaError) {
-          router.replace({ pathname: "/paywall", params: { reason: err.reason ?? "" } });
-          return;
-        }
-        const msg = err instanceof Error ? err.message : "Extraction failed";
-        router.replace({ pathname: "/capture/review", params: { uri, error: msg } });
+        // Anything else -> review with a friendly message and manual entry.
+        router.replace(scanFailureRoute(err, uri));
       }
     })();
 

@@ -7,6 +7,8 @@
  * by anyone who has the build.
  */
 
+import { kindFromStatus, QuotaError, SCAN_TIMEOUT_MS, ScanError } from "./scanError.ts";
+
 export type Extracted = {
   type: "income" | "expense";
   status: string;
@@ -22,20 +24,6 @@ export type Extracted = {
   dueDate: string | null;
   confidence: number;
 };
-
-/** Thrown when the backend blocks a scan (402): daily cap hit or trial ended. */
-export class QuotaError extends Error {
-  used?: number;
-  cap?: number;
-  reason?: string; // 'daily_cap' | 'trial_ended'
-  constructor(message: string, used?: number, cap?: number, reason?: string) {
-    super(message);
-    this.name = "QuotaError";
-    this.used = used;
-    this.cap = cap;
-    this.reason = reason;
-  }
-}
 
 /**
  * The auth layer registers a function here that returns the current Supabase
@@ -81,7 +69,7 @@ export async function extractReceipt(uri: string): Promise<Extracted> {
   const token = getAccessToken ? await getAccessToken() : null;
 
   if (!backendUrl) throw new Error("Scanning is not configured (EXPO_PUBLIC_EXTRACT_URL is missing).");
-  if (!token) throw new Error("Please sign in to scan receipts.");
+  if (!token) throw new ScanError("signed_out", "No access token");
   return extractViaBackend(uri, backendUrl, token);
 }
 
@@ -95,19 +83,33 @@ async function extractViaBackend(uri: string, url: string, token: string): Promi
     type: mimeFromUri(uri),
   } as unknown as Blob);
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-    body: form,
-  });
+  // The timer also covers reading the body.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SCAN_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+      signal: controller.signal,
+    });
+    return await readResponse(res);
+  } catch (err) {
+    if (controller.signal.aborted) throw new ScanError("busy", `No answer within ${SCAN_TIMEOUT_MS} ms`);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
+async function readResponse(res: Response): Promise<Extracted> {
   if (res.status === 402) {
     const body = await res.json().catch(() => ({}));
     throw new QuotaError(body.error ?? "Scan limit reached", body.used, body.cap, body.reason);
   }
   if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Extraction failed (${res.status}): ${err}`);
+    const body = await res.text().catch(() => "");
+    throw new ScanError(kindFromStatus(res.status), `HTTP ${res.status}: ${body}`);
   }
 
   const json = await res.json();
