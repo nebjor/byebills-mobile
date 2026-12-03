@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { fetch as expoFetch } from "expo/fetch";
 import { AppFormData, NodeFormData } from "./app-env.mjs";
-import { native } from "./native-stub.mjs";
+import { native, photo as decoded, RESIZED } from "./native-stub.mjs";
 import { extractReceipt, setAccessTokenProvider } from "../src/lib/extract.ts";
+import { scanFailureRoute } from "../src/lib/scanError.ts";
+import { uploadSize } from "../src/lib/uploadSize.ts";
 
 const NodeResponse = globalThis.Response;
 // Not valid UTF-8, so any text conversion on the way would show.
@@ -22,6 +25,7 @@ before(async () => {
 });
 after(() => rm(dir, { recursive: true }));
 beforeEach(() => {
+  Object.assign(decoded, { width: 3024, height: 4032, fails: false, sources: [], resizes: [], saves: [], files: [] });
   native.requests = [];
   native.status = 200;
   native.text = '{"extraction":{"type":"expense","amount":12.5}}';
@@ -58,8 +62,9 @@ const GLOBAL_FETCH = {
 };
 for (const [label, globalFetch] of Object.entries(GLOBAL_FETCH)) {
   for (const [name, type] of [["a.jpg", "image/jpeg"], ["b.png", "image/png"], ["c.heic", "image/heic"]]) {
-    test(`${name} reaches the server as "file" when the global fetch is ${label}`, async () => {
+    test(`${name} falls back to the original as "file" when resizing fails and the global fetch is ${label}`, async () => {
       globalThis.fetch = globalFetch;
+      decoded.fails = true;
       const result = await extractReceipt(await photo(name));
       assert.equal(result.amount, 12.5);
 
@@ -85,4 +90,56 @@ test("error statuses from Expo's response are still mapped", async () => {
   native.status = 402;
   native.text = '{"reason":"daily_cap"}';
   await assert.rejects(extractReceipt(await photo("a.jpg")), { name: "QuotaError", reason: "daily_cap" });
+});
+
+for (const name of ["a.jpg", "b.png", "c.heic"]) {
+  test(`${name} is sent as a resized JPEG, and the temporary file is removed`, async () => {
+    const uri = await photo(name);
+    await extractReceipt(uri);
+    assert.deepEqual(decoded.sources, [uri]);
+    assert.deepEqual(decoded.saves, [{ width: 1200, height: 1600, format: "jpeg", compress: 0.7 }]);
+
+    const file = (await received()).get("file");
+    assert.equal(file.name, "receipt.jpg");
+    assert.equal(file.type, "image/jpeg");
+    assert.deepEqual(new Uint8Array(await file.arrayBuffer()), RESIZED);
+    assert.equal(existsSync(fileURLToPath(decoded.files[0])), false);
+    assert.equal(existsSync(fileURLToPath(uri)), true);
+  });
+}
+
+test("a small photo is converted to JPEG without resizing", async () => {
+  Object.assign(decoded, { width: 800, height: 1000 });
+  await extractReceipt(await photo("c.heic"));
+  assert.deepEqual(decoded.resizes, []);
+  assert.deepEqual(decoded.saves, [{ width: 800, height: 1000, format: "jpeg", compress: 0.7 }]);
+});
+
+test("trying again starts from the original photo, not the resized one", async () => {
+  const uri = await photo("a.jpg");
+  native.status = 503;
+  let next = uri;
+  for (let i = 0; i < 2; i++) {
+    await extractReceipt(next).catch((err) => (next = scanFailureRoute(err, next).params.uri));
+  }
+  assert.deepEqual(decoded.sources, [uri, uri]);
+  assert.equal(decoded.files.length, 2);
+  assert.ok(decoded.files.every((f) => !existsSync(fileURLToPath(f))));
+});
+
+test("the size limit keeps long receipts readable and never enlarges", () => {
+  const size = (w, h) => Object.values(uploadSize(w, h));
+  assert.deepEqual(size(3024, 4032), [1200, 1600]);
+  assert.deepEqual(size(4032, 3024), [1600, 1200]);
+  assert.deepEqual(size(1200, 1600), [1200, 1600]);
+  assert.deepEqual(size(640, 480), [640, 480]);
+  // A long receipt keeps its width, where a 1600 px longest side would leave 400 px.
+  assert.deepEqual(size(2000, 6000), [1155, 3464]);
+  assert.deepEqual(size(1000, 4000), [1000, 4000]);
+  for (const [w, h] of [[1, 20000], [20000, 900], [9000, 12000], [1000, 30000], [1199, 3335]]) {
+    const [a, b] = size(w, h);
+    assert.ok(a >= 1 && b >= 1 && a <= w && b <= h);
+    assert.ok(a * b <= 4_000_000 * 1.002, `${w}x${h} -> ${a}x${b}`);
+    assert.ok(Math.min(a, b) <= 1200);
+  }
 });
