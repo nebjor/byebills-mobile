@@ -11,6 +11,7 @@ import { File } from "expo-file-system";
 import { fetch } from "expo/fetch";
 
 import { kindFromStatus, QuotaError, SCAN_TIMEOUT_MS, ScanError } from "./scanError.ts";
+import { resizeForUpload } from "./uploadImage.ts";
 
 export type Extracted = {
   type: "income" | "expense";
@@ -73,7 +74,22 @@ export async function extractReceipt(uri: string): Promise<Extracted> {
 
   if (!backendUrl) throw new Error("Scanning is not configured (EXPO_PUBLIC_EXTRACT_URL is missing).");
   if (!token) throw new ScanError("signed_out", "No access token");
-  return extractViaBackend(uri, backendUrl, token);
+
+  const resized = await resizeForUpload(uri);
+  try {
+    return await extractViaBackend(resized ?? uri, backendUrl, token);
+  } finally {
+    if (resized) deleteQuietly(resized);
+  }
+}
+
+/** The resized copy lives in the cache, so a failed delete does no harm. */
+function deleteQuietly(uri: string) {
+  try {
+    new File(uri).delete();
+  } catch {
+    // ignore
+  }
 }
 
 /** Image goes to our backend; key + quota live there. */

@@ -1,6 +1,6 @@
 /**
- * Lets node:test run the installed expo, expo-file-system and react-native
- * sources as they are. Only the native modules behind them are replaced
+ * Lets node:test run the installed expo, expo-file-system, expo-image-manipulator
+ * and react-native sources as they are. Only the native modules behind them are replaced
  * (tests/native-stub.mjs).
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -15,9 +15,11 @@ const at = (path) => new URL(`../${path}`, import.meta.url).href;
 const ENTRIES = {
   "expo/fetch": at("node_modules/expo/src/winter/fetch/index.ts"),
   "expo-file-system": at("node_modules/expo-file-system/src/index.ts"),
+  "expo-image-manipulator": at("node_modules/expo-image-manipulator/src/index.ts"),
   "expo-modules-core": at("tests/native-stub.mjs"),
+  expo: at("tests/native-stub.mjs"),
 };
-const isPackage = (url) => url?.includes("/node_modules/expo/src/") || url?.includes("/node_modules/expo-file-system/src/");
+const isPackage = (url) => /\/node_modules\/(expo|expo-file-system|expo-image-manipulator)\/src\//.test(url ?? "");
 
 registerHooks({
   resolve(specifier, context, next) {
