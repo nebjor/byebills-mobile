@@ -7,6 +7,9 @@
  * by anyone who has the build.
  */
 
+import { File } from "expo-file-system";
+import { fetch } from "expo/fetch";
+
 import { kindFromStatus, QuotaError, SCAN_TIMEOUT_MS, ScanError } from "./scanError.ts";
 
 export type Extracted = {
@@ -76,11 +79,13 @@ export async function extractReceipt(uri: string): Promise<Extracted> {
 /** Image goes to our backend; key + quota live there. */
 async function extractViaBackend(uri: string, url: string, token: string): Promise<Extracted> {
   const form = new FormData();
-  // React Native FormData accepts a file descriptor object.
+  // expo/fetch rejects React Native's { uri } parts; it reads a part through
+  // bytes(), as on expo-file-system's File. Always use expo/fetch here: the
+  // global fetch differs per build (EXPO_PUBLIC_USE_RN_FETCH).
   form.append("file", {
-    uri,
     name: "receipt.jpg",
     type: mimeFromUri(uri),
+    bytes: () => new File(uri).bytes(),
   } as unknown as Blob);
 
   // The timer also covers reading the body.
@@ -102,7 +107,7 @@ async function extractViaBackend(uri: string, url: string, token: string): Promi
   }
 }
 
-async function readResponse(res: Response): Promise<Extracted> {
+async function readResponse(res: Pick<Response, "ok" | "status" | "json" | "text">): Promise<Extracted> {
   if (res.status === 402) {
     const body = await res.json().catch(() => ({}));
     throw new QuotaError(body.error ?? "Scan limit reached", body.used, body.cap, body.reason);
