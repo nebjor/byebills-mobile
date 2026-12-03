@@ -1,22 +1,23 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 
+import "./app-env.mjs";
+import { native } from "./native-stub.mjs";
 import { extractReceipt, setAccessTokenProvider } from "../src/lib/extract.ts";
 import { canRetryScan, SCAN_TIMEOUT_MS, scanFailureRoute, scanMessage } from "../src/lib/scanError.ts";
 
-const URI = "file:///receipt.jpg";
+const URI = import.meta.url; // any readable file
 const TOKEN = "aaaaaaaa.bbbbbbbb.cccccccc";
-const realFetch = globalThis.fetch;
 let logged;
 
 beforeEach(() => {
   process.env.EXPO_PUBLIC_EXTRACT_URL = "https://backend.example/api/mobile/extract";
   setAccessTokenProvider(async () => TOKEN);
+  Object.assign(native, { requests: [], status: 200, text: "{}", start: async () => {}, cancel: () => {} });
   logged = [];
   mock.method(console, "log", (...args) => logged.push(JSON.stringify(args)));
 });
 afterEach(() => {
-  globalThis.fetch = realFetch;
   mock.timers.reset();
   mock.restoreAll();
 });
@@ -31,7 +32,7 @@ async function failedScan() {
   assert.fail("scan should have failed");
 }
 const respond = (status, body = '{"error":"Gemini overloaded at internal-host"}') => {
-  globalThis.fetch = async () => new Response(body, { status });
+  Object.assign(native, { status, text: body });
 };
 
 const TEXTS = {
@@ -67,16 +68,22 @@ test("402 still goes to the paywall with its reason", async () => {
 });
 
 for (const [message, kind] of [
-  ["Network request failed", "offline"],
-  ["fetch failed: Unable to resolve host", "offline"],
-  ["fetch failed: The request timed out.", "busy"],
-  ["Unsupported FormDataPart implementation", "general"],
+  ["Unable to resolve host", "offline"],
+  ["The request timed out.", "busy"],
 ]) {
-  test(`fetch rejecting with "${message}" is ${kind}`, async () => {
-    globalThis.fetch = async () => { throw new TypeError(message); };
+  test(`the network layer failing with "${message}" is ${kind}`, async () => {
+    native.start = async () => { throw new Error(message); };
     assert.equal((await failedScan()).params.error, kind);
   });
 }
+
+test("a photo that cannot be read is general, not offline", async () => {
+  await assert.rejects(extractReceipt(`${URI}.missing`), (err) => {
+    assert.equal(scanFailureRoute(err, URI).params.error, "general");
+    return true;
+  });
+  assert.equal(native.requests.length, 0);
+});
 
 test("no token is signed out, a token refresh without network is offline", async () => {
   setAccessTokenProvider(async () => null);
@@ -98,16 +105,16 @@ test("the client gives up only after the server's 60 s limit plus upload, then s
   let aborted = false;
   let started;
   const start = new Promise((r) => (started = r));
-  globalThis.fetch = (_url, { signal }) =>
+  native.start = () =>
     new Promise((_resolve, reject) => {
-      signal.addEventListener("abort", () => {
+      native.cancel = () => {
         aborted = true;
-        reject(new Error("fetch failed: Fetch request has been canceled"));
-      });
+        reject(new Error("Fetch request has been canceled"));
+      };
       started();
     });
   const result = failedScan();
-  await start;
+  await Promise.race([start, result]); // result only wins if the upload never starts
   mock.timers.tick(SCAN_TIMEOUT_MS - 1);
   assert.equal(aborted, false);
   mock.timers.tick(1);
