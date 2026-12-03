@@ -101,7 +101,7 @@ EXPO_PUBLIC_SUPABASE_ANON_KEY=...
 EXPO_PUBLIC_EXTRACT_URL=https://<your-webapp-domain>/api/mobile/extract
 EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID=...apps.googleusercontent.com
 EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID=...apps.googleusercontent.com
-# Keep EXPO_PUBLIC_GEMINI_API_KEY only for dev fallback; remove before release.
+# Never add an AI key here: EXPO_PUBLIC_* values are bundled into the app.
 ```
 
 ### C3. `app.json` plugins
@@ -247,8 +247,8 @@ npx expo run:android   # and/or: npx expo run:ios
 (Native modules were added, so a plain reload isn't enough.)
 
 Once C1–C9 are done and `EXPO_PUBLIC_EXTRACT_URL` is set, `extract.ts`
-automatically routes through your backend (key server-side, quota enforced) and
-only falls back to the dev key when there's no URL/token.
+routes through your backend (key server-side, quota enforced). Without a URL or
+a signed-in user, scanning fails with an error; there is no direct AI fallback.
 
 ---
 

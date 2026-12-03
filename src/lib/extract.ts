@@ -1,49 +1,11 @@
-import * as FileSystem from "expo-file-system/legacy";
-
 /**
  * Receipt/invoice extraction.
  *
- * Two paths:
- *  1. PRODUCTION — POST the image to our backend (/api/mobile/extract) with the
- *     user's Supabase access token. The backend holds the Gemini key and
- *     enforces the monthly quota. Used when a backend URL + auth token exist.
- *  2. DEV — call Gemini directly with EXPO_PUBLIC_GEMINI_API_KEY. Used while
- *     developing before auth is wired. The key is bundled into the app, so this
- *     path must NOT ship to production.
+ * The image is always sent to our backend (/api/mobile/extract) with the user's
+ * Supabase access token. The backend holds the AI key and enforces the quota.
+ * Never call an AI provider from the app: every EXPO_PUBLIC_* value is readable
+ * by anyone who has the build.
  */
-
-const MODEL = "gemini-2.5-flash";
-
-const EXTRACTION_PROMPT = `You are an expert bookkeeper for small Swiss businesses.
-Analyze this invoice/bill image and extract the following fields as JSON.
-
-Required JSON schema:
-{
-  "type": "income" or "expense",
-  "document_type": "invoice" or "bill",
-  "status": "pending" or "paid" or "unpaid",
-  "counterparty": "company or person name",
-  "description": "brief description of what the invoice is for",
-  "amount": number (total amount),
-  "currency": "CHF" or other ISO currency code,
-  "payment_method": "cash" | "bank" | "twint" | "card" | "other" | null,
-  "document_ref": "invoice/reference number or null",
-  "document_date": "YYYY-MM-DD or null",
-  "due_date": "YYYY-MM-DD or null",
-  "vat_amount": number or null,
-  "vat_rate": number or null,
-  "confidence": number between 0 and 1
-}
-
-Rules:
-- If the document is sent TO the business (something they must pay), it's an "expense" with document_type "bill"
-- If the document is sent BY the business (they expect payment), it's "income" with document_type "invoice"
-- When in doubt about direction, default to "expense" / "bill" (most common scan use case)
-- Extract amounts as plain numbers without currency symbols
-- Dates are printed in DD.MM.YYYY (Swiss/European) format — read day, month and the EXACT 4-digit year as printed; never guess or default the year, and if only two year digits are shown treat "YY" as 20YY
-- Output document_date and due_date as ISO YYYY-MM-DD; a date must never be in the future
-- Set confidence based on how clear/readable the document is
-- Return ONLY valid JSON, no markdown fences, no explanation`;
 
 export type Extracted = {
   type: "income" | "expense";
@@ -118,13 +80,12 @@ export async function extractReceipt(uri: string): Promise<Extracted> {
   const backendUrl = process.env.EXPO_PUBLIC_EXTRACT_URL;
   const token = getAccessToken ? await getAccessToken() : null;
 
-  if (backendUrl && token) {
-    return extractViaBackend(uri, backendUrl, token);
-  }
-  return extractViaGeminiDev(uri);
+  if (!backendUrl) throw new Error("Scanning is not configured (EXPO_PUBLIC_EXTRACT_URL is missing).");
+  if (!token) throw new Error("Please sign in to scan receipts.");
+  return extractViaBackend(uri, backendUrl, token);
 }
 
-/** PRODUCTION path — image goes to our backend, key + quota live there. */
+/** Image goes to our backend; key + quota live there. */
 async function extractViaBackend(uri: string, url: string, token: string): Promise<Extracted> {
   const form = new FormData();
   // React Native FormData accepts a file descriptor object.
@@ -151,46 +112,4 @@ async function extractViaBackend(uri: string, url: string, token: string): Promi
 
   const json = await res.json();
   return mapExtraction(json.extraction ?? json);
-}
-
-/** DEV path — direct Gemini call using the bundled EXPO_PUBLIC key. */
-async function extractViaGeminiDev(uri: string): Promise<Extracted> {
-  const key = process.env.EXPO_PUBLIC_GEMINI_API_KEY;
-  if (!key) {
-    throw new Error("EXPO_PUBLIC_GEMINI_API_KEY is not set. Add it to your .env and restart the bundler.");
-  }
-
-  const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
-  const mimeType = mimeFromUri(uri);
-
-  const now = new Date();
-  const today = now.toISOString().slice(0, 10);
-  const year = now.getFullYear();
-  const prompt =
-    `${EXTRACTION_PROMPT}\n\n` +
-    `Today's date is ${today} (current year ${year}). Receipts are almost always from ${year}, ` +
-    `occasionally the previous year, and NEVER in the future. On faded/crumpled thermal receipts a "6" ` +
-    `can look like a "0" — if the printed year is at all ambiguous, choose the most recent plausible year ` +
-    `(prefer ${year}). Do not output a year more than one year before ${year}.`;
-
-  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${key}`;
-  const body = {
-    contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: base64 } }] }],
-    generationConfig: { temperature: 0.1, responseMimeType: "application/json" },
-  };
-
-  const res = await fetch(apiUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const err = await res.text();
-    throw new Error(`Gemini API error (${res.status}): ${err}`);
-  }
-
-  const json = await res.json();
-  const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error("No content in Gemini response");
-  return mapExtraction(JSON.parse(text));
 }
